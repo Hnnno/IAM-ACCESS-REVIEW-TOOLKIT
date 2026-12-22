@@ -338,6 +338,7 @@ class ConectorLDAP:
             es_cuenta_servicio=es_servicio,
             password_cambio_obligatorio=password_cambio_obligatorio,
             ultimo_acceso_auditable=fallo is None,
+            privilegiado=bool(roles),
         ), fallos
 
     def _obtener_ultimo_acceso(
@@ -418,7 +419,5 @@ class ConectorLDAP:
         for grupo in grupos:
             if grupo.lower() in _GRUPOS_PRIVILEGIADOS:
                 roles.append(grupo)
-                if "admin" not in [r.lower() for r in roles]:
-                    roles.append("admin")
 
         return roles

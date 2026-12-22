@@ -65,6 +65,8 @@ class Usuario:
     ultimo_acceso_auditable: bool      = True
     # True cuando pwdLastSet == 0 (cambio obligatorio en el próximo inicio)
     password_cambio_obligatorio: bool  = False
+    # Marca de privilegio detectada por el conector, sin inflar la lista de roles
+    privilegiado: bool                 = False
 
 
 @dataclass
@@ -186,7 +188,7 @@ class AnalizadorIAM:
         return False
 
     def _es_privilegiado(self, usuario: Usuario) -> bool:
-        return bool(self._roles_privilegiados(usuario))
+        return usuario.privilegiado or bool(self._roles_privilegiados(usuario))
 
     def _verificar_cuenta_deshabilitada(self, usuario: Usuario) -> None:
         keys_activas = [k for k in usuario.access_keys if k.activa]
@@ -220,8 +222,19 @@ class AnalizadorIAM:
             return
         # En AWS el MFA de consola es el control relevante; las cuentas solo-API
         # no tienen login interactivo. Si no se pudo determinar la consola,
-        # se evalúa MFA igual para no omitir un administrador sin segundo factor.
-        if usuario.consola_determinada and not usuario.tiene_consola:
+        # el control queda no auditado para no inventar un hallazgo.
+        if not usuario.consola_determinada:
+            if usuario.mfa_activo is False:
+                self.controles_fallidos.append(ControlNoAuditado(
+                    usuario_id=usuario.id,
+                    control="mfa",
+                    motivo=(
+                        "No se pudo determinar el acceso a consola; "
+                        "el MFA no se evaluó para evitar un falso positivo."
+                    ),
+                ))
+            return
+        if not usuario.tiene_consola:
             return
         if not usuario.mfa_activo:
             privilegiado = self._es_privilegiado(usuario)
@@ -262,6 +275,8 @@ class AnalizadorIAM:
 
     def _verificar_privilegios_excesivos(self, usuario: Usuario) -> None:
         peligrosos = self._roles_privilegiados(usuario)
+        if usuario.privilegiado and not peligrosos:
+            peligrosos = ["admin"]
         if peligrosos:
             self.hallazgos.append(Hallazgo(
                 severidad=Severidad.ALTA,

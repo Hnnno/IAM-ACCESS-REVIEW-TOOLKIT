@@ -74,6 +74,39 @@ def test_alerta_fallida_hace_fallar_cli(tmp_path, monkeypatch):
     assert codigo == 1
 
 
+def test_fallo_slack_no_omite_teams(tmp_path, monkeypatch):
+    llamados = []
+
+    class FakeSlack:
+        def __init__(self, webhook_url=None):
+            pass
+
+        def enviar(self, analizador):
+            llamados.append("slack")
+            return False
+
+    class FakeTeams:
+        def __init__(self, webhook_url=None):
+            pass
+
+        def enviar(self, analizador):
+            llamados.append("teams")
+            return True
+
+    monkeypatch.setattr("src.alertas.ClienteSlack", FakeSlack)
+    monkeypatch.setattr("src.alertas.ClienteTeams", FakeTeams)
+    codigo = main([
+        "--fuente", "demo",
+        "--salida", str(tmp_path / "r.html"),
+        "--slack",
+        "--teams",
+        "--slack-url", "https://hooks.slack.com/services/T/B/X",
+        "--teams-url", "https://outlook.office.com/webhook/x",
+    ])
+    assert llamados == ["slack", "teams"]
+    assert codigo == 1
+
+
 def test_aws_import_roto_corregido():
     import src.aws_connector as aws
     assert aws.Usuario.__module__.endswith("iam_analyzer")

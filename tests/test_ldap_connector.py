@@ -57,7 +57,8 @@ def test_ldap_grupo_privilegiado_espanol_y_pwdlastset_cero(monkeypatch):
 
     assert len(usuarios) == 1
     u = usuarios[0]
-    assert "admin" in [r.lower() for r in u.roles]
+    assert u.privilegiado is True
+    assert any(g.lower() == "admins. del dominio" for g in u.roles)
     assert u.password_cambio_obligatorio is True
     assert u.mfa_activo is None
     assert any(f.control == "mfa" for f in fallos)

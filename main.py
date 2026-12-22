@@ -213,14 +213,17 @@ def _exportar(analizador: AnalizadorIAM, formato: str, salida: str, fuente: str)
 
 
 def _enviar_alertas(analizador: AnalizadorIAM, args: argparse.Namespace) -> None:
+    errores = []
     if args.slack:
         from src.alertas import ClienteSlack
         if not ClienteSlack(webhook_url=args.slack_url).enviar(analizador):
-            raise RuntimeError("No se pudo enviar la alerta a Slack.")
+            errores.append("No se pudo enviar la alerta a Slack.")
     if args.teams:
         from src.alertas import ClienteTeams
         if not ClienteTeams(webhook_url=args.teams_url).enviar(analizador):
-            raise RuntimeError("No se pudo enviar la alerta a Teams.")
+            errores.append("No se pudo enviar la alerta a Teams.")
+    if errores:
+        raise RuntimeError(" ".join(errores))
 
 
 def construir_parser() -> argparse.ArgumentParser:

@@ -179,9 +179,7 @@ class ConectorAzureAD:
             fallos.append(fallo_grupos)
 
         roles_norm = list(roles)
-        if any(r in ROLES_PRIVILEGIADOS_AZURE for r in roles_norm):
-            if "admin" not in [r.lower() for r in roles_norm]:
-                roles_norm.append("admin")
+        privilegiado = any(r in ROLES_PRIVILEGIADOS_AZURE for r in roles_norm)
 
         return Usuario(
             id=user_id,
@@ -195,6 +193,7 @@ class ConectorAzureAD:
             grupos=grupos,
             ultimo_acceso_auditable=auditable,
             tiene_consola=True,
+            privilegiado=privilegiado,
         ), fallos
 
     def _mapear_roles_por_usuario(self) -> dict[str, list[str]]:

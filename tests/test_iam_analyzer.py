@@ -37,7 +37,7 @@ def test_billing_admin_no_es_privilegio_excesivo():
 def test_privilegio_excesivo_azure_y_aws():
     aws = usuario_base(id="aws", roles=["AdministratorAccess"])
     azure = usuario_base(id="az", email="ga@corp.com", roles=["Global Administrator"])
-    custom = usuario_base(id="custom", email="c@corp.com", roles=["CustomAdmin", "admin"])
+    custom = usuario_base(id="custom", email="c@corp.com", roles=["CustomAdmin"], privilegiado=True)
     analizador = AnalizadorIAM([aws, azure, custom])
     analizador.ejecutar_auditoria()
     privilegiados = [h for h in analizador.hallazgos if h.categoria == "PRIVILEGIO_EXCESIVO"]
@@ -51,18 +51,17 @@ def test_mfa_no_se_exige_sin_consola():
     assert "MFA" not in _categorias(analizador)
 
 
-def test_mfa_se_evalua_si_consola_no_determinada():
+def test_mfa_no_se_inventa_si_consola_no_determinada():
     usuario = usuario_base(
         mfa_activo=False,
         tiene_consola=False,
         consola_determinada=False,
-        roles=["admin"],
+        roles=["viewer"],
     )
     analizador = AnalizadorIAM([usuario])
     analizador.ejecutar_auditoria()
-    mfa = [h for h in analizador.hallazgos if h.categoria == "MFA"]
-    assert mfa
-    assert mfa[0].severidad == Severidad.CRITICA
+    assert "MFA" not in _categorias(analizador)
+    assert any(c.control == "mfa" for c in analizador.controles_fallidos)
 
 
 def test_inactividad_no_auditable_no_marca_nunca_inicio():

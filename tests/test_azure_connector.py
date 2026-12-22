@@ -50,7 +50,8 @@ def test_obtener_usuarios_devuelve_tupla_y_sign_in_ausente():
     assert isinstance(usuarios, list)
     assert isinstance(fallos, list)
     assert usuarios[0].mfa_activo is True
-    assert "admin" in usuarios[0].roles
+    assert usuarios[0].privilegiado is True
+    assert "Global Administrator" in usuarios[0].roles
     assert usuarios[0].ultimo_acceso_auditable is False
     assert any(f.control == "signInActivity" for f in fallos)
 

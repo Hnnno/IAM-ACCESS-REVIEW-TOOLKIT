@@ -167,6 +167,7 @@ class ConectorAWSIAM:
         user_id = raw["UserId"]
         fallos: list[ControlNoAuditado] = []
         reporte = self._credential_report.get(nombre, {})
+        self._usuario_privilegiado = False
 
         access_keys, fallo = self._obtener_access_keys(nombre, user_id)
         keys_listadas = fallo is None or fallo.control != "access_keys"
@@ -205,9 +206,9 @@ class ConectorAWSIAM:
         prefijos_svc = {"svc-", "srv-", "bot-", "ci-", "sa-", "service-", "system-"}
         es_servicio = any(nombre.lower().startswith(p) for p in prefijos_svc)
 
-        if any(self._rol_es_admin(r) or r.lower() == "admin" for r in roles):
-            if "admin" not in [r.lower() for r in roles]:
-                roles.append("admin")
+        privilegiado = self._usuario_privilegiado or any(
+            self._rol_es_admin(r) or r.lower() == "admin" for r in roles
+        )
 
         return Usuario(
             id=user_id,
@@ -225,6 +226,7 @@ class ConectorAWSIAM:
             consola_determinada=consola_determinada,
             es_cuenta_servicio=es_servicio,
             ultimo_acceso_auditable=auditable,
+            privilegiado=privilegiado,
         ), fallos
 
     def _rol_es_admin(self, rol: str) -> bool:
@@ -298,8 +300,7 @@ class ConectorAWSIAM:
 
     def _marcar_privilegio(self, roles: list[str], etiqueta: str) -> None:
         roles.append(etiqueta)
-        if "admin" not in [r.lower() for r in roles]:
-            roles.append("admin")
+        self._usuario_privilegiado = True
 
     def _obtener_roles_efectivos(
         self, nombre: str, user_id: str

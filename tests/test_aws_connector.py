@@ -102,7 +102,7 @@ def test_aws_detecta_privilegios_consola_y_password(session_cls):
     u = usuarios[0]
     assert u.tiene_consola is True
     assert u.mfa_activo is False
-    assert "admin" in [r.lower() for r in u.roles]
+    assert u.privilegiado is True
     assert u.password_ultima_rotacion is not None
     assert u.password_ultima_rotacion.year == 2023
     assert u.ultimo_acceso is not None
@@ -173,9 +173,10 @@ def test_aws_politica_custom_privilegiada_marca_admin(session_cls):
 
     usuarios, _fallos = ConectorAWSIAM().obtener_usuarios()
     roles = [r.lower() for r in usuarios[0].roles]
-    assert "admin" in roles
+    assert usuarios[0].privilegiado is True
     assert "customadmin" in roles
     assert "inline-admin" in roles
+    assert "admin" not in roles
 
 
 @patch("src.aws_connector.boto3.Session")
