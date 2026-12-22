@@ -3,15 +3,18 @@ Entradas manuales para la auditoría IAM.
 
 Este archivo se carga automáticamente al ejecutar main.py.
 Editarlo para agregar usuarios, hallazgos o notas que no provienen
-de los conectores automáticos (AWS/Azure).
+de los conectores automáticos (AWS/Azure/LDAP).
 """
 
-from datetime import datetime, timedelta
-from src.iam_analyzer import Hallazgo, Severidad, Usuario, AccessKey
+from __future__ import annotations
 
+# datetime/Severidad se importan para que los ejemplos comentados funcionen al descomentarlos.
+from datetime import datetime, timedelta, timezone  # noqa: F401
+
+from src.iam_analyzer import Hallazgo, Severidad, Usuario  # noqa: F401
 
 # ── Usuarios adicionales ───────────────────────────────────────────────────────
-# Cuentas que no aparecen en AWS/Azure pero deben auditarse
+# Cuentas que no aparecen en AWS/Azure/LDAP pero deben auditarse
 # (ej: cuentas on-premise, contratistas, cuentas legacy)
 
 USUARIOS_MANUALES: list[Usuario] = [
@@ -22,7 +25,7 @@ USUARIOS_MANUALES: list[Usuario] = [
     #     email="proveedor@empresa-externa.com",
     #     roles=["viewer"],
     #     mfa_activo=False,
-    #     ultimo_acceso=datetime.now() - timedelta(days=30),
+    #     ultimo_acceso=datetime.now(timezone.utc) - timedelta(days=30),
     #     activo=True,
     #     notas_usuario="Contratista de proyecto X. Contrato vence 2026-06-30.",
     # ),
@@ -56,3 +59,16 @@ NOTAS: dict[str, str] = {
     # "usr_002": "Usuario en proceso de offboarding. Acceso debe revocarse antes del 2026-05-01.",
     # "usr_004": "Cuenta de CI/CD en migración. No desactivar hasta completar pipeline.",
 }
+
+
+def aplicar_entradas(analizador) -> None:
+    """Integra usuarios, hallazgos y notas manuales en el analizador."""
+    for usuario in USUARIOS_MANUALES:
+        analizador.agregar_usuario_manual(usuario)
+    for hallazgo in HALLAZGOS_MANUALES:
+        analizador.agregar_hallazgo_manual(hallazgo)
+
+
+def aplicar_notas(analizador) -> None:
+    for usuario_id, nota in NOTAS.items():
+        analizador.agregar_nota(usuario_id, nota)

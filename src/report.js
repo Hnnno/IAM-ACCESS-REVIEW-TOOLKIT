@@ -47,13 +47,11 @@
 
     document.querySelectorAll(".filtro-btn").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        var sev     = this.dataset.sev;
-        var activo  = this.classList.contains("activo");
+        var sev = this.dataset.sev;
 
         document.querySelectorAll(".filtro-btn").forEach(function (b) { b.classList.remove("activo"); });
-
-        if (!activo) { this.classList.add("activo"); filtrar(sev); }
-        else { filtrar(null); }
+        this.classList.add("activo");
+        filtrar(sev || null);
       });
     });
   });
