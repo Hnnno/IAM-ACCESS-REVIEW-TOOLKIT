@@ -10,15 +10,38 @@ Configuración:
   O bien, pasar las URLs directamente al instanciar cada cliente.
 """
 
-import os
+from __future__ import annotations
+
 import logging
+import os
+from typing import Optional
+from urllib.parse import urlparse
+
 import requests
+
 from src.iam_analyzer import AnalizadorIAM, Hallazgo, Severidad
 
 logger = logging.getLogger(__name__)
 
 # Solo se notifican hallazgos de estas severidades por defecto
 SEVERIDADES_NOTIFICABLES = {Severidad.CRITICA, Severidad.ALTA}
+
+SLACK_MAX_BLOCKS = 50
+
+_HOSTS_SLACK = {
+    "hooks.slack.com",
+    "hooks.slack-gov.com",
+}
+_HOSTS_TEAMS_EXACTOS = {
+    "outlook.office.com",
+    "outlook.office365.com",
+}
+_SUFIJOS_TEAMS = (
+    ".webhook.office.com",
+    ".logic.azure.com",
+    ".logic.azure.us",
+    ".logic.azure.cn",
+)
 
 _EMOJIS = {
     Severidad.CRITICA: "🔴",
@@ -35,6 +58,31 @@ _COLORES_HEX = {
 }
 
 
+def validar_webhook_url(url: str, destino: str) -> str:
+    """Valida que la URL sea HTTPS y pertenezca a un host permitido."""
+    if not url:
+        raise ValueError("La URL del webhook está vacía.")
+    parsed = urlparse(url)
+    if parsed.scheme != "https":
+        raise ValueError("El webhook debe usar HTTPS.")
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError("La URL del webhook no tiene host.")
+
+    if destino == "slack":
+        if host not in _HOSTS_SLACK:
+            raise ValueError(f"Host de webhook Slack no permitido: {host}")
+    elif destino == "teams":
+        permitido = host in _HOSTS_TEAMS_EXACTOS or any(
+            host.endswith(sufijo) for sufijo in _SUFIJOS_TEAMS
+        )
+        if not permitido:
+            raise ValueError(f"Host de webhook Teams no permitido: {host}")
+    else:
+        raise ValueError(f"Destino de webhook desconocido: {destino}")
+    return url
+
+
 def _filtrar(hallazgos: list[Hallazgo], severidades: set[Severidad]) -> list[Hallazgo]:
     return [h for h in hallazgos if h.severidad in severidades]
 
@@ -43,13 +91,14 @@ def _filtrar(hallazgos: list[Hallazgo], severidades: set[Severidad]) -> list[Hal
 
 class ClienteSlack:
 
-    def __init__(self, webhook_url: str | None = None):
-        self.webhook_url = webhook_url or os.environ.get("SLACK_WEBHOOK_URL")
-        if not self.webhook_url:
+    def __init__(self, webhook_url: Optional[str] = None):
+        url = webhook_url or os.environ.get("SLACK_WEBHOOK_URL")
+        if not url:
             raise ValueError(
                 "Webhook de Slack no configurado. "
                 "Define SLACK_WEBHOOK_URL o pásalo al constructor."
             )
+        self.webhook_url = validar_webhook_url(url, "slack")
 
     def enviar(
         self,
@@ -63,7 +112,7 @@ class ClienteSlack:
             logger.info("Slack: sin hallazgos para notificar en las severidades configuradas.")
             return True
 
-        bloques = [
+        cabecera = [
             {
                 "type": "header",
                 "text": {"type": "plain_text", "text": "🛡️ IAM Access Review — Hallazgos"},
@@ -80,10 +129,11 @@ class ClienteSlack:
             {"type": "divider"},
         ]
 
+        bloques_hallazgo = []
         for h in hallazgos:
             emoji = _EMOJIS[h.severidad]
             mitre = f"  `{h.mitre_id}`" if h.mitre_id else ""
-            bloques.append({
+            bloques_hallazgo.append({
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
@@ -96,8 +146,24 @@ class ClienteSlack:
                 },
             })
 
-        payload = {"blocks": bloques}
-        return self._post(payload)
+        ok = True
+        primero = True
+        indice = 0
+        while indice < len(bloques_hallazgo) or primero:
+            bloques = list(cabecera) if primero else [{
+                "type": "header",
+                "text": {"type": "plain_text", "text": "🛡️ IAM Access Review — continuación"},
+            }]
+            capacidad = SLACK_MAX_BLOCKS - len(bloques)
+            lote = bloques_hallazgo[indice:indice + capacidad]
+            bloques.extend(lote)
+            if not self._post({"blocks": bloques}):
+                ok = False
+            indice += len(lote)
+            primero = False
+            if not lote and not bloques_hallazgo:
+                break
+        return ok
 
     def _post(self, payload: dict) -> bool:
         try:
@@ -114,13 +180,14 @@ class ClienteSlack:
 
 class ClienteTeams:
 
-    def __init__(self, webhook_url: str | None = None):
-        self.webhook_url = webhook_url or os.environ.get("TEAMS_WEBHOOK_URL")
-        if not self.webhook_url:
+    def __init__(self, webhook_url: Optional[str] = None):
+        url = webhook_url or os.environ.get("TEAMS_WEBHOOK_URL")
+        if not url:
             raise ValueError(
                 "Webhook de Teams no configurado. "
                 "Define TEAMS_WEBHOOK_URL o pásalo al constructor."
             )
+        self.webhook_url = validar_webhook_url(url, "teams")
 
     def enviar(
         self,
@@ -134,35 +201,54 @@ class ClienteTeams:
             logger.info("Teams: sin hallazgos para notificar en las severidades configuradas.")
             return True
 
-        # Formato Adaptive Card compatible con Teams
-        hechos_resumen = [
-            {"title": "Usuarios auditados", "value": str(resumen["usuarios_activos"])},
-            {"title": "Hallazgos totales",  "value": str(resumen["total_hallazgos"])},
-            {"title": "🔴 Críticos", "value": str(resumen["por_severidad"].get("CRÍTICA", 0))},
-            {"title": "🟠 Altos",    "value": str(resumen["por_severidad"].get("ALTA", 0))},
+        cuerpo = [
+            {
+                "type": "TextBlock",
+                "text": "IAM Access Review — Hallazgos",
+                "weight": "Bolder",
+                "size": "Medium",
+            },
+            {
+                "type": "FactSet",
+                "facts": [
+                    {"title": "Usuarios auditados", "value": str(resumen["usuarios_activos"])},
+                    {"title": "Hallazgos totales",  "value": str(resumen["total_hallazgos"])},
+                    {"title": "Críticos", "value": str(resumen["por_severidad"].get("CRÍTICA", 0))},
+                    {"title": "Altos",    "value": str(resumen["por_severidad"].get("ALTA", 0))},
+                ],
+            },
         ]
-
-        secciones = [{"facts": hechos_resumen, "markdown": True}]
 
         for h in hallazgos:
             emoji = _EMOJIS[h.severidad]
             mitre = f" · {h.mitre_id}" if h.mitre_id else ""
-            secciones.append({
-                "activityTitle": f"{emoji} [{h.severidad.value}] {h.categoria.replace('_', ' ')}",
-                "activitySubtitle": f"`{h.usuario_id}`{mitre}",
-                "activityText": f"{h.descripcion}<br>_{h.recomendacion}_",
-                "markdown": True,
+            cuerpo.append({
+                "type": "TextBlock",
+                "text": (
+                    f"{emoji} **[{h.severidad.value}]** {h.categoria.replace('_', ' ')} "
+                    f"— `{h.usuario_id}`{mitre}\n\n{h.descripcion}\n\n_{h.recomendacion}_"
+                ),
+                "wrap": True,
             })
 
-        # Color de la tarjeta según la severidad más alta presente
         severidad_max = min(hallazgos, key=lambda h: list(Severidad).index(h.severidad)).severidad
         payload = {
-            "@type": "MessageCard",
-            "@context": "https://schema.org/extensions",
+            "type": "message",
+            "attachments": [
+                {
+                    "contentType": "application/vnd.microsoft.card.adaptive",
+                    "contentUrl": None,
+                    "content": {
+                        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                        "type": "AdaptiveCard",
+                        "version": "1.4",
+                        "msteams": {"width": "Full"},
+                        "body": cuerpo,
+                    },
+                }
+            ],
+            # Compatibilidad residual con conectores que aún leen themeColor
             "themeColor": _COLORES_HEX[severidad_max],
-            "summary": "IAM Access Review — Hallazgos de seguridad",
-            "title": "🛡️ IAM Access Review — Hallazgos",
-            "sections": secciones,
         }
 
         return self._post(payload)
