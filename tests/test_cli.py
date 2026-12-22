@@ -56,6 +56,24 @@ def test_azure_sin_credenciales_falla(monkeypatch, tmp_path):
     assert codigo == 1
 
 
+def test_alerta_fallida_hace_fallar_cli(tmp_path, monkeypatch):
+    class FakeSlack:
+        def __init__(self, webhook_url=None):
+            pass
+
+        def enviar(self, analizador):
+            return False
+
+    monkeypatch.setattr("src.alertas.ClienteSlack", FakeSlack)
+    codigo = main([
+        "--fuente", "demo",
+        "--salida", str(tmp_path / "r.html"),
+        "--slack",
+        "--slack-url", "https://hooks.slack.com/services/T/B/X",
+    ])
+    assert codigo == 1
+
+
 def test_aws_import_roto_corregido():
     import src.aws_connector as aws
     assert aws.Usuario.__module__.endswith("iam_analyzer")

@@ -64,6 +64,28 @@ def test_ldap_grupo_privilegiado_espanol_y_pwdlastset_cero(monkeypatch):
     conn.unbind.assert_called()
 
 
+def test_ldap_paged_search_fallido_no_trunca(monkeypatch):
+    monkeypatch.setenv("LDAP_HOST", "dc.corp.local")
+    monkeypatch.setenv("LDAP_USER", "auditor")
+    monkeypatch.setenv("LDAP_PASSWORD", "secreto")
+    monkeypatch.setenv("LDAP_BASE_DN", "DC=corp,DC=local")
+    from ldap3.core.exceptions import LDAPException
+
+    conn = MagicMock()
+    conn.extend.standard.paged_search.side_effect = LDAPException("paged fail")
+    conn.unbind = MagicMock()
+
+    with patch.object(ConectorLDAP, "_conectar", return_value=conn):
+        try:
+            ConectorLDAP().obtener_usuarios()
+        except RuntimeError as e:
+            assert "paginada" in str(e)
+        else:
+            raise AssertionError("debía fallar la búsqueda paginada")
+    conn.search.assert_not_called()
+    conn.unbind.assert_called()
+
+
 def test_ldap_no_expone_password_en_error(monkeypatch):
     monkeypatch.setenv("LDAP_HOST", "dc.corp.local")
     monkeypatch.setenv("LDAP_USER", "auditor")

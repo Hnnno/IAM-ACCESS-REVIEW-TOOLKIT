@@ -56,6 +56,8 @@ class Usuario:
     access_keys: list[AccessKey]       = field(default_factory=list)
     password_ultima_rotacion: Optional[datetime] = None
     tiene_consola: bool                = True
+    # False cuando no se pudo determinar si la cuenta tiene acceso a consola
+    consola_determinada: bool          = True
     es_cuenta_servicio: bool           = False
     # Campo libre para metadata adicional visible en el reporte
     notas_usuario: Optional[str]       = None
@@ -217,8 +219,9 @@ class AnalizadorIAM:
             # No generar un falso positivo de "sin MFA".
             return
         # En AWS el MFA de consola es el control relevante; las cuentas solo-API
-        # no tienen login interactivo.
-        if not usuario.tiene_consola:
+        # no tienen login interactivo. Si no se pudo determinar la consola,
+        # se evalúa MFA igual para no omitir un administrador sin segundo factor.
+        if usuario.consola_determinada and not usuario.tiene_consola:
             return
         if not usuario.mfa_activo:
             privilegiado = self._es_privilegiado(usuario)

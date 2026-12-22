@@ -149,3 +149,67 @@ def test_aws_no_usa_fecha_creacion_key_como_ultimo_acceso(session_cls):
     assert u.ultimo_acceso is None
     assert u.ultimo_acceso_auditable is False
     assert any(f.control in {"ultimo_acceso", "access_key_last_used"} for f in fallos)
+
+
+@patch("src.aws_connector.boto3.Session")
+def test_aws_politica_custom_privilegiada_marca_admin(session_cls):
+    iam = _iam_mock()
+    iam.list_attached_user_policies.return_value = {
+        "AttachedPolicies": [{
+            "PolicyName": "CustomAdmin",
+            "PolicyArn": "arn:aws:iam::123:policy/CustomAdmin",
+        }]
+    }
+    iam.list_user_policies.return_value = {"PolicyNames": ["inline-admin"]}
+    iam.get_user_policy.return_value = {
+        "PolicyDocument": {
+            "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]
+        }
+    }
+    iam.list_groups_for_user.return_value = {"Groups": []}
+    session = MagicMock()
+    session.client.return_value = iam
+    session_cls.return_value = session
+
+    usuarios, _fallos = ConectorAWSIAM().obtener_usuarios()
+    roles = [r.lower() for r in usuarios[0].roles]
+    assert "admin" in roles
+    assert "customadmin" in roles
+    assert "inline-admin" in roles
+
+
+@patch("src.aws_connector.boto3.Session")
+def test_aws_list_access_keys_fallido_no_marca_nunca_inicio(session_cls):
+    iam = _iam_mock()
+    iam.get_credential_report.return_value = {
+        "Content": (
+            "user,password_enabled,password_last_used,password_last_changed,mfa_active\n"
+            "alice,true,N/A,N/A,false\n"
+        ).encode("utf-8")
+    }
+    iam.list_access_keys.side_effect = _client_error("AccessDenied")
+    session = MagicMock()
+    session.client.return_value = iam
+    session_cls.return_value = session
+
+    usuarios, fallos = ConectorAWSIAM().obtener_usuarios()
+    assert usuarios[0].ultimo_acceso is None
+    assert usuarios[0].ultimo_acceso_auditable is False
+    assert any(f.control in {"access_keys", "ultimo_acceso"} for f in fallos)
+
+
+@patch("src.aws_connector.boto3.Session")
+def test_aws_login_profile_desconocido_no_omite_mfa(session_cls):
+    iam = _iam_mock()
+    iam.generate_credential_report.side_effect = _client_error("AccessDenied")
+    iam.get_credential_report.side_effect = _client_error("AccessDenied")
+    iam.get_login_profile.side_effect = _client_error("AccessDenied")
+    iam.list_mfa_devices.return_value = {"MFADevices": []}
+    session = MagicMock()
+    session.client.return_value = iam
+    session_cls.return_value = session
+
+    usuarios, fallos = ConectorAWSIAM().obtener_usuarios()
+    assert usuarios[0].consola_determinada is False
+    assert usuarios[0].mfa_activo is False
+    assert any(f.control == "tiene_consola" for f in fallos)

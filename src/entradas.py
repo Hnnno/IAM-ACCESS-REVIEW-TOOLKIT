@@ -8,7 +8,10 @@ de los conectores automáticos (AWS/Azure/LDAP).
 
 from __future__ import annotations
 
-from src.iam_analyzer import Hallazgo, Usuario
+# datetime/Severidad se importan para que los ejemplos comentados funcionen al descomentarlos.
+from datetime import datetime, timedelta, timezone  # noqa: F401
+
+from src.iam_analyzer import Hallazgo, Severidad, Usuario  # noqa: F401
 
 # ── Usuarios adicionales ───────────────────────────────────────────────────────
 # Cuentas que no aparecen en AWS/Azure/LDAP pero deben auditarse

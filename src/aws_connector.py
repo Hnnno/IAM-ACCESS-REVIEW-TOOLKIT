@@ -169,30 +169,30 @@ class ConectorAWSIAM:
         reporte = self._credential_report.get(nombre, {})
 
         access_keys, fallo = self._obtener_access_keys(nombre, user_id)
+        keys_listadas = fallo is None or fallo.control != "access_keys"
         if fallo:
             fallos.append(fallo)
 
         ultimo_acceso, auditable, fallo = self._obtener_ultimo_acceso(
-            nombre, user_id, raw, access_keys, reporte
+            nombre, user_id, raw, access_keys, reporte, keys_listadas
         )
         if fallo:
             fallos.append(fallo)
 
-        roles, fallo = self._obtener_roles_efectivos(nombre, user_id)
-        if fallo:
-            fallos.append(fallo)
+        roles, fallos_roles = self._obtener_roles_efectivos(nombre, user_id)
+        fallos.extend(fallos_roles)
 
-        permisos_directos, roles_inline, fallo = self._obtener_permisos_directos(nombre, user_id)
-        if fallo:
-            fallos.append(fallo)
+        permisos_directos, roles_inline, fallos_inline = self._obtener_permisos_directos(
+            nombre, user_id
+        )
+        fallos.extend(fallos_inline)
         roles.extend(roles_inline)
 
-        grupos, roles_grupo, fallo = self._obtener_grupos(nombre, user_id)
-        if fallo:
-            fallos.append(fallo)
+        grupos, roles_grupo, fallos_grupos = self._obtener_grupos(nombre, user_id)
+        fallos.extend(fallos_grupos)
         roles.extend(roles_grupo)
 
-        tiene_consola, fallo = self._tiene_consola(nombre, user_id, reporte)
+        tiene_consola, consola_determinada, fallo = self._tiene_consola(nombre, user_id, reporte)
         if fallo:
             fallos.append(fallo)
 
@@ -205,8 +205,9 @@ class ConectorAWSIAM:
         prefijos_svc = {"svc-", "srv-", "bot-", "ci-", "sa-", "service-", "system-"}
         es_servicio = any(nombre.lower().startswith(p) for p in prefijos_svc)
 
-        if any(self._rol_es_admin(r) for r in roles) and "admin" not in [r.lower() for r in roles]:
-            roles.append("admin")
+        if any(self._rol_es_admin(r) or r.lower() == "admin" for r in roles):
+            if "admin" not in [r.lower() for r in roles]:
+                roles.append("admin")
 
         return Usuario(
             id=user_id,
@@ -221,13 +222,18 @@ class ConectorAWSIAM:
             access_keys=access_keys,
             password_ultima_rotacion=password_rotacion,
             tiene_consola=tiene_consola,
+            consola_determinada=consola_determinada,
             es_cuenta_servicio=es_servicio,
             ultimo_acceso_auditable=auditable,
         ), fallos
 
     def _rol_es_admin(self, rol: str) -> bool:
-        texto = rol.lower()
-        return any(nombre.lower() in texto for nombre in _NOMBRES_POLITICAS_PELIGROSAS) or texto == "admin"
+        texto = rol.lower().strip()
+        if texto == "admin":
+            return True
+        if "] " in texto:
+            texto = texto.split("] ", 1)[-1].strip()
+        return texto in {n.lower() for n in _NOMBRES_POLITICAS_PELIGROSAS} or texto == "admin"
 
     def _obtener_password_rotacion(self, reporte: dict) -> Optional[datetime]:
         if not reporte:
@@ -236,19 +242,19 @@ class ConectorAWSIAM:
 
     def _tiene_consola(
         self, nombre: str, user_id: str, reporte: dict
-    ) -> tuple[bool, Optional[ControlNoAuditado]]:
+    ) -> tuple[bool, bool, Optional[ControlNoAuditado]]:
         password_enabled = (reporte.get("password_enabled") or "").lower()
         if password_enabled in {"true", "false"}:
-            return password_enabled == "true", None
+            return password_enabled == "true", True, None
         try:
             self.iam.get_login_profile(UserName=nombre)
-            return True, None
+            return True, True, None
         except ClientError as e:
             codigo = e.response["Error"]["Code"]
             if codigo == "NoSuchEntity":
-                return False, None
+                return False, True, None
             logger.warning("No se pudo consultar login profile de %s: %s", nombre, codigo)
-            return False, ControlNoAuditado(
+            return False, False, ControlNoAuditado(
                 usuario_id=user_id,
                 control="tiene_consola",
                 motivo=f"No se pudo determinar acceso a consola: {codigo}.",
@@ -261,6 +267,7 @@ class ConectorAWSIAM:
         raw: dict,
         access_keys: list[AccessKey],
         reporte: dict,
+        keys_listadas: bool,
     ) -> tuple[Optional[datetime], bool, Optional[ControlNoAuditado]]:
         fechas: list[datetime] = []
 
@@ -270,52 +277,65 @@ class ConectorAWSIAM:
         elif "PasswordLastUsed" in raw:
             fechas.append(_a_utc(raw["PasswordLastUsed"]))
 
-        fallo_keys = False
+        fallo_keys = not keys_listadas
         for key in access_keys:
             if key.ultimo_uso is not None:
                 fechas.append(asegurar_utc(key.ultimo_uso))
             elif key.activa and not key.ultimo_uso_auditable:
                 fallo_keys = True
 
-        if fechas:
-            return max(fechas), True, None
-
+        ultimo = max(fechas) if fechas else None
         if fallo_keys:
-            return None, False, ControlNoAuditado(
+            return ultimo, False, ControlNoAuditado(
                 usuario_id=user_id,
                 control="ultimo_acceso",
-                motivo="No se pudo obtener el último uso de las access keys.",
+                motivo=(
+                    "No se pudo inspeccionar por completo la actividad de access keys; "
+                    "el último acceso no se considera auditado."
+                ),
             )
-        return None, True, None
+        return ultimo, True, None
+
+    def _marcar_privilegio(self, roles: list[str], etiqueta: str) -> None:
+        roles.append(etiqueta)
+        if "admin" not in [r.lower() for r in roles]:
+            roles.append("admin")
 
     def _obtener_roles_efectivos(
         self, nombre: str, user_id: str
-    ) -> tuple[list[str], Optional[ControlNoAuditado]]:
+    ) -> tuple[list[str], list[ControlNoAuditado]]:
         roles: list[str] = []
+        fallos: list[ControlNoAuditado] = []
         try:
             resp = self.iam.list_attached_user_policies(UserName=nombre)
             for p in resp.get("AttachedPolicies", []):
-                roles.extend(self._evaluar_politica_adjunta(p, origen=None))
-            return roles, None
+                roles_p, fallos_p = self._evaluar_politica_adjunta(p, origen=None, user_id=user_id)
+                roles.extend(roles_p)
+                fallos.extend(fallos_p)
+            return roles, fallos
         except ClientError as e:
             motivo = e.response["Error"]["Code"]
             logger.warning("No se pudieron listar políticas de %s: %s", nombre, motivo)
-            return roles, ControlNoAuditado(
+            fallos.append(ControlNoAuditado(
                 usuario_id=user_id,
                 control="politicas_adjuntas",
                 motivo=f"Sin permiso para listar políticas: {motivo}. "
                        "El reporte de privilegios puede estar incompleto.",
-            )
+            ))
+            return roles, fallos
 
-    def _evaluar_politica_adjunta(self, politica: dict, origen: Optional[str]) -> list[str]:
+    def _evaluar_politica_adjunta(
+        self, politica: dict, origen: Optional[str], user_id: str
+    ) -> tuple[list[str], list[ControlNoAuditado]]:
         roles: list[str] = []
+        fallos: list[ControlNoAuditado] = []
         arn = politica.get("PolicyArn", "")
         nombre = politica.get("PolicyName", "")
         etiqueta = f"[via {origen}] {nombre}" if origen else nombre
 
         if arn in self.POLITICAS_PELIGROSAS or nombre in _NOMBRES_POLITICAS_PELIGROSAS:
-            roles.append(etiqueta)
-            return roles
+            self._marcar_privilegio(roles, etiqueta)
+            return roles, fallos
 
         # Customer-managed: inspeccionar el documento de la versión por defecto
         if arn and not arn.startswith("arn:aws:iam::aws:policy/"):
@@ -325,18 +345,25 @@ class ConectorAWSIAM:
                 version = self.iam.get_policy_version(PolicyArn=arn, VersionId=version_id)
                 documento = version["PolicyVersion"]["Document"]
                 if documento_es_privilegiado(documento):
-                    roles.append(etiqueta)
+                    self._marcar_privilegio(roles, etiqueta)
             except ClientError as e:
+                codigo = e.response["Error"]["Code"]
                 logger.warning(
                     "No se pudo inspeccionar política customer-managed %s: %s",
                     arn,
-                    e.response["Error"]["Code"],
+                    codigo,
                 )
-        return roles
+                fallos.append(ControlNoAuditado(
+                    usuario_id=user_id,
+                    control="politica_customer_managed",
+                    motivo=f"No se pudo inspeccionar {arn}: {codigo}.",
+                ))
+        return roles, fallos
 
     def _obtener_permisos_directos(
         self, nombre: str, user_id: str
-    ) -> tuple[list[str], list[str], Optional[ControlNoAuditado]]:
+    ) -> tuple[list[str], list[str], list[ControlNoAuditado]]:
+        fallos: list[ControlNoAuditado] = []
         try:
             resp = self.iam.list_user_policies(UserName=nombre)
             nombres = resp.get("PolicyNames", [])
@@ -345,25 +372,33 @@ class ConectorAWSIAM:
                 try:
                     detalle = self.iam.get_user_policy(UserName=nombre, PolicyName=policy_name)
                     if documento_es_privilegiado(detalle.get("PolicyDocument")):
-                        roles.append(policy_name)
+                        self._marcar_privilegio(roles, policy_name)
                 except ClientError as e:
+                    codigo = e.response["Error"]["Code"]
                     logger.warning(
                         "No se pudo leer política inline %s de %s: %s",
-                        policy_name, nombre, e.response["Error"]["Code"],
+                        policy_name, nombre, codigo,
                     )
-            return nombres, roles, None
+                    fallos.append(ControlNoAuditado(
+                        usuario_id=user_id,
+                        control="permisos_inline",
+                        motivo=f"No se pudo leer la política inline {policy_name}: {codigo}.",
+                    ))
+            return nombres, roles, fallos
         except ClientError as e:
             motivo = e.response["Error"]["Code"]
             logger.warning("No se pudieron listar permisos inline de %s: %s", nombre, motivo)
-            return [], [], ControlNoAuditado(
+            fallos.append(ControlNoAuditado(
                 usuario_id=user_id,
                 control="permisos_inline",
                 motivo=f"Sin permiso para listar políticas inline: {motivo}.",
-            )
+            ))
+            return [], [], fallos
 
     def _obtener_grupos(
         self, nombre: str, user_id: str
-    ) -> tuple[list[str], list[str], Optional[ControlNoAuditado]]:
+    ) -> tuple[list[str], list[str], list[ControlNoAuditado]]:
+        fallos: list[ControlNoAuditado] = []
         try:
             resp = self.iam.list_groups_for_user(UserName=nombre)
             grupos = [g["GroupName"] for g in resp.get("Groups", [])]
@@ -374,29 +409,55 @@ class ConectorAWSIAM:
                         GroupName=grupo
                     ).get("AttachedPolicies", [])
                     for p in adjuntas:
-                        roles.extend(self._evaluar_politica_adjunta(p, origen=grupo))
+                        roles_p, fallos_p = self._evaluar_politica_adjunta(
+                            p, origen=grupo, user_id=user_id
+                        )
+                        roles.extend(roles_p)
+                        fallos.extend(fallos_p)
 
                     inline = self.iam.list_group_policies(GroupName=grupo).get("PolicyNames", [])
                     for policy_name in inline:
-                        detalle = self.iam.get_group_policy(
-                            GroupName=grupo, PolicyName=policy_name
-                        )
-                        if documento_es_privilegiado(detalle.get("PolicyDocument")):
-                            roles.append(f"[via {grupo}] {policy_name}")
+                        try:
+                            detalle = self.iam.get_group_policy(
+                                GroupName=grupo, PolicyName=policy_name
+                            )
+                            if documento_es_privilegiado(detalle.get("PolicyDocument")):
+                                self._marcar_privilegio(roles, f"[via {grupo}] {policy_name}")
+                        except ClientError as e:
+                            codigo = e.response["Error"]["Code"]
+                            logger.warning(
+                                "No se pudo leer política inline %s del grupo %s: %s",
+                                policy_name, grupo, codigo,
+                            )
+                            fallos.append(ControlNoAuditado(
+                                usuario_id=user_id,
+                                control="politicas_grupo",
+                                motivo=(
+                                    f"No se pudo leer la política inline {policy_name} "
+                                    f"del grupo {grupo}: {codigo}."
+                                ),
+                            ))
                 except ClientError as e:
+                    codigo = e.response["Error"]["Code"]
                     logger.warning(
                         "No se pudieron inspeccionar políticas del grupo %s: %s",
-                        grupo, e.response["Error"]["Code"],
+                        grupo, codigo,
                     )
-            return grupos, roles, None
+                    fallos.append(ControlNoAuditado(
+                        usuario_id=user_id,
+                        control="politicas_grupo",
+                        motivo=f"No se pudieron inspeccionar políticas del grupo {grupo}: {codigo}.",
+                    ))
+            return grupos, roles, fallos
         except ClientError as e:
             motivo = e.response["Error"]["Code"]
             logger.warning("No se pudieron listar grupos de %s: %s", nombre, motivo)
-            return [], [], ControlNoAuditado(
+            fallos.append(ControlNoAuditado(
                 usuario_id=user_id,
                 control="grupos",
                 motivo=f"Sin permiso para listar grupos: {motivo}.",
-            )
+            ))
+            return [], [], fallos
 
     def _tiene_mfa(
         self,

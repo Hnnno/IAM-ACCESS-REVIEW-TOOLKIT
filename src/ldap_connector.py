@@ -262,14 +262,10 @@ class ConectorLDAP:
                 if item.get("type") == "searchResEntry":
                     resultados.append(item)
         except LDAPException as e:
-            logger.warning("paged_search falló (%s); se reintenta una búsqueda simple.", e)
-            conn.search(
-                search_base=self.base_dn,
-                search_filter="(&(objectClass=user)(objectCategory=person))",
-                search_scope=SUBTREE,
-                attributes=_ATRIBUTOS,
-            )
-            resultados = list(conn.entries)
+            raise RuntimeError(
+                f"La búsqueda LDAP paginada falló: {e}. "
+                "No se usa una búsqueda simple porque Active Directory puede truncar a 1000 entradas."
+            ) from e
         return resultados
 
     def _construir_usuario(

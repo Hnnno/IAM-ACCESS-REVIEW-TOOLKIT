@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 SEVERIDADES_NOTIFICABLES = {Severidad.CRITICA, Severidad.ALTA}
 
 SLACK_MAX_BLOCKS = 50
+TEAMS_MAX_HALLAZGOS = 20
 
 _HOSTS_SLACK = {
     "hooks.slack.com",
@@ -201,7 +202,7 @@ class ClienteTeams:
             logger.info("Teams: sin hallazgos para notificar en las severidades configuradas.")
             return True
 
-        cuerpo = [
+        cabecera = [
             {
                 "type": "TextBlock",
                 "text": "IAM Access Review — Hallazgos",
@@ -219,10 +220,11 @@ class ClienteTeams:
             },
         ]
 
+        bloques_hallazgo = []
         for h in hallazgos:
             emoji = _EMOJIS[h.severidad]
             mitre = f" · {h.mitre_id}" if h.mitre_id else ""
-            cuerpo.append({
+            bloques_hallazgo.append({
                 "type": "TextBlock",
                 "text": (
                     f"{emoji} **[{h.severidad.value}]** {h.categoria.replace('_', ' ')} "
@@ -232,26 +234,35 @@ class ClienteTeams:
             })
 
         severidad_max = min(hallazgos, key=lambda h: list(Severidad).index(h.severidad)).severidad
-        payload = {
-            "type": "message",
-            "attachments": [
-                {
-                    "contentType": "application/vnd.microsoft.card.adaptive",
-                    "contentUrl": None,
-                    "content": {
-                        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-                        "type": "AdaptiveCard",
-                        "version": "1.4",
-                        "msteams": {"width": "Full"},
-                        "body": cuerpo,
-                    },
-                }
-            ],
-            # Compatibilidad residual con conectores que aún leen themeColor
-            "themeColor": _COLORES_HEX[severidad_max],
-        }
-
-        return self._post(payload)
+        ok = True
+        for inicio in range(0, len(bloques_hallazgo), TEAMS_MAX_HALLAZGOS):
+            lote = bloques_hallazgo[inicio:inicio + TEAMS_MAX_HALLAZGOS]
+            titulo = cabecera if inicio == 0 else [{
+                "type": "TextBlock",
+                "text": "IAM Access Review — continuación",
+                "weight": "Bolder",
+                "size": "Medium",
+            }]
+            payload = {
+                "type": "message",
+                "attachments": [
+                    {
+                        "contentType": "application/vnd.microsoft.card.adaptive",
+                        "contentUrl": None,
+                        "content": {
+                            "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                            "type": "AdaptiveCard",
+                            "version": "1.4",
+                            "msteams": {"width": "Full"},
+                            "body": titulo + lote,
+                        },
+                    }
+                ],
+                "themeColor": _COLORES_HEX[severidad_max],
+            }
+            if not self._post(payload):
+                ok = False
+        return ok
 
     def _post(self, payload: dict) -> bool:
         try:

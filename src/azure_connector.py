@@ -49,8 +49,6 @@ _TIPOS_MFA = {
     "#microsoft.graph.fido2AuthenticationMethod",
     "#microsoft.graph.windowsHelloForBusinessAuthenticationMethod",
     "#microsoft.graph.softwareOathAuthenticationMethod",
-    "#microsoft.graph.emailAuthenticationMethod",
-    "#microsoft.graph.temporaryAccessPassAuthenticationMethod",
 }
 
 _MAX_REINTENTOS = 5
@@ -123,6 +121,11 @@ class ConectorAzureAD:
         try:
             usuarios_raw = self._paginar(f"{GRAPH_BASE}/users", params=params)
         except requests.HTTPError as e:
+            status = e.response.status_code if e.response is not None else None
+            # 403/401: falta permiso o licencia. 5xx u otros errores no deben
+            # degradar el control de inactividad de todo el tenant.
+            if status not in {401, 403}:
+                raise
             logger.warning("No se pudo listar usuarios con signInActivity: %s", e)
             params["$select"] = "id,displayName,userPrincipalName,accountEnabled"
             usuarios_raw = self._paginar(f"{GRAPH_BASE}/users", params=params)
@@ -226,7 +229,7 @@ class ConectorAzureAD:
                     f"{GRAPH_BETA}/users/{user_id}/authentication/methods"
                 )
                 return any(m.get("@odata.type") in _TIPOS_MFA for m in metodos), None
-            except requests.RequestException:
+            except (requests.RequestException, RuntimeError):
                 motivo = str(e)
                 logger.warning("No se pudo verificar MFA de %s: %s", user_id, motivo)
                 return None, ControlNoAuditado(
@@ -234,7 +237,7 @@ class ConectorAzureAD:
                     control="mfa",
                     motivo=f"No se pudieron listar métodos de autenticación: {motivo}",
                 )
-        except requests.RequestException as e:
+        except (requests.RequestException, RuntimeError) as e:
             logger.warning("No se pudo verificar MFA de %s: %s", user_id, e)
             return None, ControlNoAuditado(
                 usuario_id=user_id,
@@ -251,7 +254,7 @@ class ConectorAzureAD:
                 params={"$select": "displayName"},
             )
             return [g.get("displayName", "") for g in grupos_raw], None
-        except requests.RequestException as e:
+        except (requests.RequestException, RuntimeError) as e:
             logger.warning("No se pudieron listar grupos de %s: %s", user_id, e)
             return [], ControlNoAuditado(
                 usuario_id=user_id,
@@ -285,7 +288,7 @@ class ConectorAzureAD:
 
         if ultimo_error:
             raise ultimo_error
-        raise RuntimeError(f"Azure Graph: se agotaron los reintentos para {url}")
+        raise requests.HTTPError(f"Azure Graph: se agotaron los reintentos para {url}")
 
     def _paginar(self, url: str, params: Optional[dict] = None) -> list[dict]:
         resultados = []

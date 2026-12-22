@@ -55,6 +55,32 @@ def test_obtener_usuarios_devuelve_tupla_y_sign_in_ausente():
     assert any(f.control == "signInActivity" for f in fallos)
 
 
+def test_mfa_no_cuenta_tap_ni_email():
+    c = _conector_sin_auth()
+    c._paginar = lambda url, params=None: [
+        {"@odata.type": "#microsoft.graph.temporaryAccessPassAuthenticationMethod"},
+        {"@odata.type": "#microsoft.graph.emailAuthenticationMethod"},
+        {"@odata.type": "#microsoft.graph.passwordAuthenticationMethod"},
+    ]
+    mfa, fallo = c._tiene_mfa("uid")
+    assert mfa is False
+    assert fallo is None
+
+
+def test_sign_in_5xx_no_degrada_control():
+    c = _conector_sin_auth()
+    resp = requests.Response()
+    resp.status_code = 503
+    error = requests.HTTPError("unavailable", response=resp)
+
+    def boom(url, params=None):
+        raise error
+
+    c._paginar = boom
+    with pytest.raises(requests.HTTPError):
+        c.obtener_usuarios()
+
+
 def test_mfa_reconoce_software_oath():
     c = _conector_sin_auth()
     c._paginar = lambda url, params=None: [

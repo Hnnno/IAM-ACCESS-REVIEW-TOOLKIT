@@ -66,3 +66,17 @@ def test_teams_usa_adaptive_card():
 def test_slack_constructor_valida_url():
     with pytest.raises(ValueError):
         ClienteSlack("https://example.com/hook")
+
+
+def test_teams_divide_hallazgos_grandes():
+    cliente = ClienteTeams.__new__(ClienteTeams)
+    cliente.webhook_url = "https://outlook.office.com/webhook/xxx"
+    payloads = []
+
+    def fake_post(payload):
+        payloads.append(payload)
+        return True
+
+    cliente._post = fake_post
+    assert cliente.enviar(_analizador_muchos(25)) is True
+    assert len(payloads) >= 2
