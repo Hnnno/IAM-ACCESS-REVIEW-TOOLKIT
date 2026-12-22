@@ -6,7 +6,8 @@ on:
 
 jobs:
   lint-and-test:
-    runs-on: ubuntu-latest
+    # ubuntu-22.04 sigue publicando CPython 3.9; ubuntu-latest (26.04) ya no.
+    runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
