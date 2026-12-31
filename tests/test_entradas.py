@@ -150,6 +150,24 @@ def test_nota_usuario_inexistente_advierte_y_no_altera_hallazgos(monkeypatch, ca
 
     assert [h.nota for h in analizador.hallazgos] == notas_antes
     assert any("inexistente" in r.message and "no_existe" in r.message for r in caplog.records)
+    assert any("no se adjuntó" in r.message and "no_existe" in r.message for r in caplog.records)
+
+
+def test_nota_se_adjunta_a_hallazgo_manual_huerfano(monkeypatch, caplog):
+    _vaciar_entradas(monkeypatch)
+    analizador = AnalizadorIAM([usuario_base(mfa_activo=False)])
+    analizador.agregar_hallazgo_manual(_hallazgo_manual("fantasma"))
+    analizador.ejecutar_auditoria()
+    monkeypatch.setattr(entradas, "NOTAS", {"fantasma": "nota sobre hallazgo huérfano"})
+
+    with caplog.at_level(logging.WARNING, logger="src.entradas"):
+        entradas.aplicar_notas(analizador)
+
+    huerfanos = [h for h in analizador.hallazgos if h.usuario_id == "fantasma"]
+    assert huerfanos
+    assert huerfanos[0].nota == "nota sobre hallazgo huérfano"
+    assert any("inexistente" in r.message and "fantasma" in r.message for r in caplog.records)
+    assert not any("no se adjuntó" in r.message for r in caplog.records)
 
 
 def test_entradas_validas_no_emiten_advertencias(monkeypatch, caplog):

@@ -96,7 +96,12 @@ def aplicar_notas(analizador) -> None:
     for usuario_id, nota in NOTAS.items():
         if usuario_id not in ids:
             logger.warning(
-                "Nota para usuario_id inexistente '%s': no se adjuntará a ningún hallazgo.",
+                "Nota para usuario_id inexistente '%s' entre los usuarios cargados.",
                 usuario_id,
             )
         analizador.agregar_nota(usuario_id, nota)
+        if not any(h.usuario_id == usuario_id for h in analizador.hallazgos):
+            logger.warning(
+                "La nota para '%s' no se adjuntó a ningún hallazgo.",
+                usuario_id,
+            )
