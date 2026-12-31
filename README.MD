@@ -13,7 +13,7 @@ El toolkit automatiza la revisión de configuraciones de acceso, evalúa la post
 - Detección de políticas AWS peligrosas (`AdministratorAccess`, `PowerUserAccess`, `IAMFullAccess`), políticas inline y customer-managed con `Action: "*"` o `iam:*`.
 - Detección de roles privilegiados de Azure y grupos privilegiados de AD, incluyendo membresía anidada.
 - Registro explícito de controles no auditados cuando falta un permiso, una licencia o un dato del proveedor (por ejemplo MFA indeterminado o `signInActivity` ausente).
-- Entradas manuales opcionales en `src/entradas.py` (usuarios, hallazgos y notas del analista).
+- Entradas manuales opcionales en `src/entradas.py` (usuarios, hallazgos y notas del analista). Si un usuario manual duplica un id ya cargado, o un hallazgo o una nota apuntan a un usuario inexistente, se registra una advertencia y la auditoría continúa.
 - Reportes en HTML, JSON y CSV, y alertas a Slack y Microsoft Teams.
 
 Los controles que no pudieron ejecutarse se registran en el reporte en lugar de silenciarse o convertirse en falsos positivos.
